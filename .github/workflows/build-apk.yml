@@ -60,7 +60,7 @@ jobs:
             cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.falakiyah.studio",
-            "appName": "Falakiyah Studio",
+            "appName": "Waktu Salat Studio",
             "webDir": "dist",
             "bundledWebRuntime": false,
             "android": {
@@ -89,6 +89,7 @@ jobs:
 
           const resDir = 'android/app/src/main/res';
 
+          // 1. Render golden compass needle icon (matching header logo)
           const fullSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
             <rect width="512" height="512" fill="#07090E" />
             <circle cx="256" cy="256" r="176" fill="none" stroke="#F59E0B" stroke-width="28" />
@@ -110,6 +111,7 @@ jobs:
             </g>
           </svg>`;
 
+          // Adaptive foreground includes Android 66% safe zone padding
           const fgSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
             <g transform="translate(256,256) scale(0.66) translate(-256,-256)">
               <circle cx="256" cy="256" r="176" fill="none" stroke="#F59E0B" stroke-width="28" />
@@ -136,6 +138,7 @@ jobs:
             fs.writeFileSync(path.join(dir, 'ic_launcher_foreground.png'), new Resvg(fgSvg, { fitTo: { mode: 'width', value: fgSize } }).render().asPng());
           }
 
+          // Update adaptive icon background & XMLs
           fs.mkdirSync(path.join(resDir, 'values'), { recursive: true });
           fs.writeFileSync(
             path.join(resDir, 'values/ic_launcher_background.xml'),
@@ -147,17 +150,24 @@ jobs:
           fs.writeFileSync(path.join(resDir, 'mipmap-anydpi-v26/ic_launcher.xml'), adaptiveXml);
           fs.writeFileSync(path.join(resDir, 'mipmap-anydpi-v26/ic_launcher_round.xml'), adaptiveXml);
 
+          // Remove Capacitor default vector foreground so our PNG foreground is used
           for (const rel of ['drawable/ic_launcher_foreground.xml', 'drawable-v24/ic_launcher_foreground.xml']) {
             const p = path.join(resDir, rel);
             if (fs.existsSync(p)) fs.unlinkSync(p);
           }
 
+          // 2. Patch AndroidManifest.xml: location + legacy storage permissions + remove splash launch theme
           const manifestPath = 'android/app/src/main/AndroidManifest.xml';
           let manifest = fs.readFileSync(manifestPath, 'utf8');
           if (!manifest.includes('ACCESS_FINE_LOCATION')) {
             manifest = manifest.replace(
               '<uses-permission android:name="android.permission.INTERNET" />',
-              '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />'
+              '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+            );
+          } else if (!manifest.includes('WRITE_EXTERNAL_STORAGE')) {
+            manifest = manifest.replace(
+              '<uses-permission android:name="android.permission.INTERNET" />',
+              '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
             );
           }
           manifest = manifest.replace(
@@ -166,6 +176,186 @@ jobs:
           );
           fs.writeFileSync(manifestPath, manifest);
 
+          // 2b. Ensure Android app_name in strings.xml is Waktu Salat Studio
+          const stringsPath = path.join(resDir, 'values/strings.xml');
+          if (fs.existsSync(stringsPath)) {
+            let stringsXml = fs.readFileSync(stringsPath, 'utf8');
+            stringsXml = stringsXml.replace(
+              /<string name="app_name">[^<]*<\/string>/g,
+              '<string name="app_name">Waktu Salat Studio</string>'
+            );
+            stringsXml = stringsXml.replace(
+              /<string name="title_activity_main">[^<]*<\/string>/g,
+              '<string name="title_activity_main">Waktu Salat Studio</string>'
+            );
+            fs.writeFileSync(stringsPath, stringsXml);
+          }
+
+          // 2c. Write MainActivity.java with NativeDownloadBridge (MediaStore.Downloads -> folder Unduhan)
+          const mainActivityPath = 'android/app/src/main/java/com/falakiyah/studio/MainActivity.java';
+          fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });
+          const mainActivityJava = [
+            'package com.falakiyah.studio;',
+            '',
+            'import android.Manifest;',
+            'import android.app.Activity;',
+            'import android.content.ContentResolver;',
+            'import android.content.ContentValues;',
+            'import android.content.Intent;',
+            'import android.content.pm.PackageManager;',
+            'import android.media.MediaScannerConnection;',
+            'import android.net.Uri;',
+            'import android.os.Build;',
+            'import android.os.Bundle;',
+            'import android.os.Environment;',
+            'import android.provider.MediaStore;',
+            'import android.util.Base64;',
+            'import android.webkit.JavascriptInterface;',
+            'import android.webkit.WebView;',
+            'import com.getcapacitor.BridgeActivity;',
+            'import org.json.JSONObject;',
+            'import java.io.File;',
+            'import java.io.FileOutputStream;',
+            'import java.io.OutputStream;',
+            '',
+            'public class MainActivity extends BridgeActivity {',
+            '    @Override',
+            '    public void onCreate(Bundle savedInstanceState) {',
+            '        super.onCreate(savedInstanceState);',
+            '        if (this.bridge != null) {',
+            '            WebView webView = this.bridge.getWebView();',
+            '            if (webView != null) {',
+            '                webView.addJavascriptInterface(new NativeDownloadBridge(this), "AndroidNativeDownload");',
+            '            }',
+            '        }',
+            '    }',
+            '',
+            '    public static class NativeDownloadBridge {',
+            '        private final Activity activity;',
+            '',
+            '        public NativeDownloadBridge(Activity activity) {',
+            '            this.activity = activity;',
+            '        }',
+            '',
+            '        @JavascriptInterface',
+            '        public String saveBase64File(String fileName, String mimeType, String base64Data) {',
+            '            JSONObject result = new JSONObject();',
+            '            try {',
+            '                String safeName = (fileName != null && !fileName.trim().isEmpty())',
+            '                    ? fileName.replaceAll("[\\\\\\\\/:*?\\"<>|]", "_")',
+            '                    : ("WaktuSalat_" + System.currentTimeMillis() + ".bin");',
+            '                String safeMime = (mimeType != null && !mimeType.trim().isEmpty())',
+            '                    ? mimeType',
+            '                    : "application/octet-stream";',
+            '                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);',
+            '',
+            '                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {',
+            '                    ContentResolver resolver = activity.getContentResolver();',
+            '                    ContentValues values = new ContentValues();',
+            '                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);',
+            '                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);',
+            '                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);',
+            '                    values.put(MediaStore.Downloads.IS_PENDING, 1);',
+            '',
+            '                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);',
+            '                    if (uri == null) {',
+            '                        throw new IllegalStateException("MediaStore gagal membuat file di folder Unduhan.");',
+            '                    }',
+            '                    try (OutputStream out = resolver.openOutputStream(uri)) {',
+            '                        if (out == null) {',
+            '                            throw new IllegalStateException("Gagal membuka stream folder Unduhan.");',
+            '                        }',
+            '                        out.write(bytes);',
+            '                        out.flush();',
+            '                    } catch (Exception writeErr) {',
+            '                        resolver.delete(uri, null, null);',
+            '                        throw writeErr;',
+            '                    }',
+            '                    ContentValues done = new ContentValues();',
+            '                    done.put(MediaStore.Downloads.IS_PENDING, 0);',
+            '                    resolver.update(uri, done, null, null);',
+            '',
+            '                    result.put("ok", true);',
+            '                    result.put("path", "Download/" + safeName);',
+            '                    result.put("uri", uri.toString());',
+            '                } else {',
+            '                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&',
+            '                        activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {',
+            '                        activity.requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 9001);',
+            '                        result.put("ok", false);',
+            '                        result.put("error", "Izinkan akses penyimpanan terlebih dahulu, lalu ketuk unduh lagi.");',
+            '                        return result.toString();',
+            '                    }',
+            '                    File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);',
+            '                    if (!downloadsDir.exists()) {',
+            '                        downloadsDir.mkdirs();',
+            '                    }',
+            '                    File outFile = new File(downloadsDir, safeName);',
+            '                    try (FileOutputStream fos = new FileOutputStream(outFile)) {',
+            '                        fos.write(bytes);',
+            '                        fos.flush();',
+            '                    }',
+            '                    MediaScannerConnection.scanFile(',
+            '                        activity,',
+            '                        new String[]{outFile.getAbsolutePath()},',
+            '                        new String[]{safeMime},',
+            '                        null',
+            '                    );',
+            '                    result.put("ok", true);',
+            '                    result.put("path", "Download/" + safeName);',
+            '                    result.put("uri", Uri.fromFile(outFile).toString());',
+            '                }',
+            '            } catch (Exception e) {',
+            '                try {',
+            '                    result.put("ok", false);',
+            '                    result.put("error", e.getMessage() != null ? e.getMessage() : e.toString());',
+            '                } catch (Exception ignored) {}',
+            '            }',
+            '            return result.toString();',
+            '        }',
+            '',
+            '        @JavascriptInterface',
+            '        public boolean openFile(String uriString, String mimeType) {',
+            '            try {',
+            '                Uri uri = Uri.parse(uriString);',
+            '                Intent intent = new Intent(Intent.ACTION_VIEW);',
+            '                intent.setDataAndType(uri, (mimeType != null && !mimeType.isEmpty()) ? mimeType : "*/*");',
+            '                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);',
+            '                Intent chooser = Intent.createChooser(intent, "Buka berkas dengan");',
+            '                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);',
+            '                activity.startActivity(chooser);',
+            '                return true;',
+            '            } catch (Exception e) {',
+            '                return false;',
+            '            }',
+            '        }',
+            '',
+            '        @JavascriptInterface',
+            '        public boolean shareFile(String uriString, String mimeType, String fileName) {',
+            '            try {',
+            '                Uri uri = Uri.parse(uriString);',
+            '                Intent intent = new Intent(Intent.ACTION_SEND);',
+            '                intent.setType((mimeType != null && !mimeType.isEmpty()) ? mimeType : "*/*");',
+            '                intent.putExtra(Intent.EXTRA_STREAM, uri);',
+            '                if (fileName != null && !fileName.isEmpty()) {',
+            '                    intent.putExtra(Intent.EXTRA_SUBJECT, fileName);',
+            '                }',
+            '                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);',
+            '                Intent chooser = Intent.createChooser(intent, "Bagikan berkas");',
+            '                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);',
+            '                activity.startActivity(chooser);',
+            '                return true;',
+            '            } catch (Exception e) {',
+            '                return false;',
+            '            }',
+            '        }',
+            '    }',
+            '}',
+            '',
+          ].join('\n');
+          fs.writeFileSync(mainActivityPath, mainActivityJava);
+
+          // 3. Patch styles.xml BEFORE removing splash.png so AAPT2 never fails on @drawable/splash
           const stylesPath = path.join(resDir, 'values/styles.xml');
           if (fs.existsSync(stylesPath)) {
             let styles = fs.readFileSync(stylesPath, 'utf8');
@@ -180,6 +370,7 @@ jobs:
             fs.writeFileSync(stylesPath, styles);
           }
 
+          // Safe to remove Capacitor default splash images now that styles.xml no longer references @drawable/splash
           for (const entry of fs.readdirSync(resDir)) {
             if (entry.startsWith('drawable')) {
               const splash = path.join(resDir, entry, 'splash.png');
@@ -199,7 +390,7 @@ jobs:
             -alias falakiyah \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass falakiyah2026 -keypass falakiyah2026 \
-            -dname "CN=Falakiyah Studio, OU=Falakiyah, O=Falakiyah, L=Sumenep, ST=Jawa Timur, C=ID"
+            -dname "CN=Waktu Salat Studio, OU=Falakiyah, O=Waktu Salat Studio, L=Sumenep, ST=Jawa Timur, C=ID"
 
           node - << 'SCRIPT'
           const fs = require('fs');
@@ -243,6 +434,6 @@ jobs:
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: falakiyah-studio-release-apk
+          name: waktu-salat-studio-release-apk
           path: ${{ steps.prep.outputs.workdir }}/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
